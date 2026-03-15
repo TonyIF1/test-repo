@@ -1,0 +1,115 @@
+{
+  "id": "error-handler-global-id",
+  "name": "[TEMPLATE] Error Handler Global",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "error-trigger-001",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "notes": "Captureaza erorile din orice workflow care are acest workflow setat ca Error Workflow"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extrage informatiile relevante despre eroare\nconst errorData = $input.first().json;\n\nconst report = {\n  timestamp: new Date().toISOString(),\n  workflowId: errorData.execution?.workflowId || 'unknown',\n  workflowName: errorData.workflow?.name || 'unknown',\n  executionId: errorData.execution?.id || 'unknown',\n  errorMessage: errorData.execution?.error?.message || 'No error message',\n  errorStack: errorData.execution?.error?.stack || '',\n  nodeName: errorData.execution?.lastNodeExecuted || 'unknown',\n  // Sanitize - nu logam date sensibile\n  context: {\n    startedAt: errorData.execution?.startedAt,\n    mode: errorData.execution?.mode\n  }\n};\n\nreturn [{ json: report }];"
+      },
+      "id": "code-format-error-001",
+      "name": "Format Error Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "={{ $env.SLACK_ERROR_CHANNEL || '#alerts-n8n' }}",
+        "text": "🚨 *n8n Workflow Error*\n\n*Workflow:* {{ $json.workflowName }}\n*Node esuat:* {{ $json.nodeName }}\n*Eroare:* {{ $json.errorMessage }}\n*Timp:* {{ $json.timestamp }}\n*Execution ID:* {{ $json.executionId }}\n\n_Verificati n8n pentru detalii complete._",
+        "otherOptions": {}
+      },
+      "id": "slack-notify-001",
+      "name": "Notifica Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [680, 200],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "slackApi": {
+          "id": "slack-credentials-id",
+          "name": "Slack Bot Token"
+        }
+      },
+      "notes": "FIX: adaugat retryOnFail - daca Slack e indisponibil, incearca de 3 ori. Inlocuiti cu credentialele Slack reale si configurati SLACK_ERROR_CHANNEL."
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "schema": {
+          "__rl": true,
+          "value": "public",
+          "mode": "name"
+        },
+        "table": {
+          "__rl": true,
+          "value": "n8n_error_log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $json.timestamp }}",
+            "workflow_id": "={{ $json.workflowId }}",
+            "workflow_name": "={{ $json.workflowName }}",
+            "execution_id": "={{ $json.executionId }}",
+            "error_message": "={{ $json.errorMessage }}",
+            "error_stack": "={{ $json.errorStack }}",
+            "node_name": "={{ $json.nodeName }}"
+          }
+        }
+      },
+      "id": "postgres-log-001",
+      "name": "Salveaza in DB",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [680, 400],
+      "continueOnFail": true,
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials-id",
+          "name": "Production DB"
+        }
+      },
+      "notes": "FIX: adaugat credentials si coloana error_stack. Schema tabel: timestamp, workflow_id, workflow_name, execution_id, error_message, error_stack, node_name"
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [{"node": "Format Error Report", "type": "main", "index": 0}]
+      ]
+    },
+    "Format Error Report": {
+      "main": [
+        [
+          {"node": "Notifica Slack", "type": "main", "index": 0},
+          {"node": "Salveaza in DB", "type": "main", "index": 0}
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": ["template", "error-handling", "monitoring"],
+  "meta": {
+    "description": "Workflow global pentru gestionarea erorilor. Configureaza-l in Settings -> Error Workflow pentru fiecare workflow important.",
+    "version": "1.1.0",
+    "author": "DevOps Team",
+    "lastReviewed": "2026-03-15",
+    "dbSchema": "CREATE TABLE IF NOT EXISTS n8n_error_log (id SERIAL PRIMARY KEY, timestamp TIMESTAMPTZ, workflow_id TEXT, workflow_name TEXT, execution_id TEXT, error_message TEXT, error_stack TEXT, node_name TEXT);"
+  }
+}

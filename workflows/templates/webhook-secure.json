@@ -1,0 +1,132 @@
+{
+  "id": "webhook-secure-template",
+  "name": "[TEMPLATE] Webhook Securizat cu Validare",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "secure-endpoint",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "={{ $env.WEBHOOK_ALLOWED_ORIGIN }}"
+        }
+      },
+      "id": "webhook-001",
+      "name": "Webhook Securizat",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "a3f8c2d1-7b4e-4f9a-8c6d-2e1f5a9b0c3d",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "webhook-secret-credential-id",
+          "name": "Webhook Header Secret"
+        }
+      },
+      "notes": "Autentificare prin Header: X-Webhook-Secret. Configureaza credentialul corespunzator."
+    },
+    {
+      "parameters": {
+        "jsCode": "// VALIDARE INPUT - FIX: folosim return cu flag de eroare in loc de throw\n// Astfel nodul IF poate ruta corect si clientul primeste HTTP 400\nconst input = $input.first().json;\nconst errors = [];\n\n// Validare campuri obligatorii\nconst requiredFields = ['userId', 'action', 'timestamp'];\nfor (const field of requiredFields) {\n  if (!input[field]) {\n    errors.push(`Campul '${field}' este obligatoriu`);\n  }\n}\n\n// Validare tipuri\nif (input.userId && typeof input.userId !== 'string') {\n  errors.push('userId trebuie sa fie string');\n}\n\nif (input.userId && !/^[a-zA-Z0-9_-]{1,64}$/.test(input.userId)) {\n  errors.push('userId contine caractere invalide');\n}\n\n// Validare timestamp\nif (input.timestamp) {\n  const ts = new Date(input.timestamp);\n  if (isNaN(ts.getTime())) {\n    errors.push('timestamp invalid');\n  } else {\n    // Rejecta requesturi mai vechi de 5 minute (replay attack prevention)\n    const ageMs = Date.now() - ts.getTime();\n    if (ageMs > 5 * 60 * 1000) {\n      errors.push('Request prea vechi (posibil replay attack)');\n    }\n  }\n}\n\n// Daca exista erori, returnam obiect cu flag in loc de throw\n// Throw-ul ar ruta executia la error workflow global, nu la Raspuns Eroare (HTTP 400)\nif (errors.length > 0) {\n  return [{ json: { _validated: false, _errors: errors.join(', '), _receivedAt: new Date().toISOString() } }];\n}\n\n// Sanitizare campuri string\nconst sanitized = {};\nfor (const [key, value] of Object.entries(input)) {\n  if (typeof value === 'string') {\n    // Elimina caractere periculoase\n    sanitized[key] = value.trim().replace(/[<>\"'`]/g, '');\n  } else {\n    sanitized[key] = value;\n  }\n}\n\nreturn [{ json: { ...sanitized, _validated: true, _receivedAt: new Date().toISOString() } }];"
+      },
+      "id": "code-validate-001",
+      "name": "Valideaza si Sanitizeaza Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300],
+      "notes": "CRITIC: Intotdeauna validati input-ul extern inainte de procesare. Returnam erori ca obiecte, nu throw."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "condition-validated",
+              "leftValue": "={{ $json._validated }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-valid-001",
+      "name": "Input Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, message: 'Procesat cu succes', requestId: $json._receivedAt }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "response-success-001",
+      "name": "Raspuns Succes",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [900, 200]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: false, error: $json._errors || 'Validare esuata' }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "response-error-001",
+      "name": "Raspuns Eroare",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [900, 400]
+    }
+  ],
+  "connections": {
+    "Webhook Securizat": {
+      "main": [
+        [{"node": "Valideaza si Sanitizeaza Input", "type": "main", "index": 0}]
+      ]
+    },
+    "Valideaza si Sanitizeaza Input": {
+      "main": [
+        [{"node": "Input Valid?", "type": "main", "index": 0}]
+      ]
+    },
+    "Input Valid?": {
+      "main": [
+        [{"node": "Raspuns Succes", "type": "main", "index": 0}],
+        [{"node": "Raspuns Eroare", "type": "main", "index": 0}]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "error-handler-global-id"
+  },
+  "tags": ["template", "security", "webhook"],
+  "meta": {
+    "description": "Template pentru webhook-uri securizate cu autentificare prin header si validare input completa.",
+    "version": "1.1.0",
+    "bestPractices": [
+      "Header authentication activata",
+      "Input validation completa cu return de erori (nu throw) pentru rutare corecta HTTP 400",
+      "Sanitizare caractere periculoase",
+      "Replay attack prevention (timestamp check)",
+      "Raspunsuri structurate cu coduri HTTP corecte",
+      "allowedOrigins configurat prin variabila de mediu WEBHOOK_ALLOWED_ORIGIN"
+    ]
+  }
+}

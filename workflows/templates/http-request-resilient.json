@@ -1,0 +1,134 @@
+{
+  "id": "http-request-resilient-template",
+  "name": "[TEMPLATE] HTTP Request cu Retry si Timeout",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{"field": "cronExpression", "expression": "0 */6 * * *"}]
+        }
+      },
+      "id": "schedule-001",
+      "name": "Trigger la 6 ore",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.EXTERNAL_API_URL }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {"name": "Accept", "value": "application/json"},
+            {"name": "User-Agent", "value": "n8n-workflow/1.0"}
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "redirect": {"redirect": {"maxRedirects": 3}},
+          "response": {"response": {"responseFormat": "json"}}
+        }
+      },
+      "id": "http-request-001",
+      "name": "Fetch Date din API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [460, 300],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "continueOnFail": true,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "api-credentials-id",
+          "name": "External API Key"
+        }
+      },
+      "notes": "Timeout: 30s | Retry: 3 ori cu 2s delay | continueOnFail: gestioneaza erorile downstream. FIX: eliminat batching config irelevant pentru GET single request."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {"caseSensitive": false, "leftValue": "", "typeValidation": "loose"},
+          "conditions": [
+            {
+              "id": "check-error",
+              "leftValue": "={{ $json.error }}",
+              "rightValue": "",
+              "operator": {"type": "string", "operation": "notEmpty"}
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-error-001",
+      "name": "A aparut o eroare?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Procesare date cu validare\nconst items = $input.all();\nconst processed = [];\n\nfor (const item of items) {\n  const data = item.json;\n  \n  // Validare structura raspuns\n  if (!data || typeof data !== 'object') {\n    console.warn('Item invalid ignorat:', item);\n    continue;\n  }\n  \n  // Normalizare date\n  processed.push({\n    json: {\n      id: String(data.id || ''),\n      name: String(data.name || '').trim(),\n      value: Number(data.value) || 0,\n      processedAt: new Date().toISOString()\n    }\n  });\n}\n\nif (processed.length === 0) {\n  throw new Error('Nu s-au gasit date valide de procesat');\n}\n\nreturn processed;"
+      },
+      "id": "code-process-001",
+      "name": "Proceseaza Datele",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Gestionare eroare HTTP\nconst error = $input.first().json;\nconst apiUrl = $env.EXTERNAL_API_URL || 'unknown';\n\nconsole.error('HTTP Request esuat:', JSON.stringify({\n  url: apiUrl,\n  error: error.error,\n  statusCode: error.statusCode,\n  timestamp: new Date().toISOString()\n}));\n\n// FIX: aruncam eroare la final pentru a declansa error-handler-global\n// Astfel primim notificare Slack si log in DB prin workflow-ul de erori\nconst message = error.error?.message || 'Request esuat';\nthrow new Error(`HTTP_REQUEST_FAILED [${apiUrl}]: ${message}`);"
+      },
+      "id": "code-handle-error-001",
+      "name": "Gestioneaza Eroarea",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 400],
+      "notes": "FIX: throw la final declanseaza error-handler-global pentru notificare Slack + log DB"
+    }
+  ],
+  "connections": {
+    "Trigger la 6 ore": {
+      "main": [
+        [{"node": "Fetch Date din API", "type": "main", "index": 0}]
+      ]
+    },
+    "Fetch Date din API": {
+      "main": [
+        [{"node": "A aparut o eroare?", "type": "main", "index": 0}]
+      ]
+    },
+    "A aparut o eroare?": {
+      "main": [
+        [{"node": "Gestioneaza Eroarea", "type": "main", "index": 0}],
+        [{"node": "Proceseaza Datele", "type": "main", "index": 0}]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "error-handler-global-id",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "tags": ["template", "http", "resilience", "retry"],
+  "meta": {
+    "description": "Template pentru apeluri HTTP robuste cu timeout, retry automat si error handling.",
+    "bestPractices": [
+      "Timeout setat la 30 secunde",
+      "Retry de 3 ori cu backoff de 2s",
+      "continueOnFail = true pentru a gestiona erorile",
+      "Verificare explicita a erorilor dupa request",
+      "Validare si normalizare date in response",
+      "FIX: IF logic corectat - TRUE (eroare) → Gestioneaza Eroarea, FALSE (ok) → Proceseaza Datele",
+      "FIX: Gestioneaza Eroarea face throw pentru a declansa error-handler-global",
+      "FIX: URL citit din $env.EXTERNAL_API_URL",
+      "FIX: eliminat batching config irelevant pe GET request"
+    ]
+  }
+}

@@ -1,0 +1,204 @@
+{
+  "id": "batch-processor-template",
+  "name": "[TEMPLATE] Procesare Batch cu Rate Limiting",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{"field": "cronExpression", "expression": "0 2 * * *"}]
+        }
+      },
+      "id": "schedule-batch-001",
+      "name": "Trigger Noapte (02:00)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "notes": "Procesare batch in afara orelor de varf"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, email, name, status FROM users WHERE status = 'pending' AND created_at < NOW() - INTERVAL '24 hours' ORDER BY id LIMIT 10000",
+        "options": {}
+      },
+      "id": "postgres-fetch-001",
+      "name": "Incarca Useri Pending",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [460, 300],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials-id",
+          "name": "Production DB"
+        }
+      },
+      "notes": "Intotdeauna folositi LIMIT pe query-uri de selectie"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Verificare daca avem date de procesat\nconst items = $input.all();\n\nif (!items || items.length === 0) {\n  console.log('Nu exista itemi de procesat. Workflow terminat.');\n  // Returnam un marker special pentru a opri procesarea\n  return [{ json: { _noData: true, count: 0 } }];\n}\n\nconsole.log(`Incepe procesarea a ${items.length} itemi`);\nreturn items.map(item => ({ json: { ...item.json, _batchStartedAt: new Date().toISOString() } }));"
+      },
+      "id": "code-check-data-001",
+      "name": "Verifica Date Disponibile",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "id": "check-no-data",
+              "leftValue": "={{ $json._noData }}",
+              "rightValue": true,
+              "operator": {"type": "boolean", "operation": "notEquals"}
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-has-data-001",
+      "name": "Exista Date?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "batchSize": 50,
+        "options": {}
+      },
+      "id": "split-batches-001",
+      "name": "Imparte in Batch-uri de 50",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [1120, 200],
+      "notes": "Batch size 50: echilibru intre performanta si consum memorie"
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.EMAIL_API_URL }}",
+        "method": "POST",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpHeaderAuth",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "recipients",
+              "value": "={{ $input.all().map(i => ({ email: i.json.email, name: i.json.name })) }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "http-send-email-001",
+      "name": "Trimite Email Batch",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1340, 200],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "email-api-credentials-id",
+          "name": "Email API Key"
+        }
+      },
+      "notes": "FIX: eliminat continueOnFail - daca emailul esueaza dupa 3 retry, batch-ul esueaza si userii raman 'pending'"
+    },
+    {
+      "parameters": {
+        "amount": 1,
+        "unit": "seconds"
+      },
+      "id": "wait-001",
+      "name": "Asteapta 1s (Rate Limit)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1,
+      "position": [1560, 200],
+      "notes": "Delay intre batch-uri pentru a respecta rate limiting-ul API-ului extern"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE users SET status = 'processed', processed_at = NOW() WHERE id = ANY(ARRAY[{{ $input.all().map(i => parseInt(i.json.id, 10)).filter(id => !isNaN(id) && id > 0).join(',') || '0' }}]::int[])",
+        "options": {}
+      },
+      "id": "postgres-update-001",
+      "name": "Marcheaza ca Procesat (Idempotent)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1780, 200],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials-id",
+          "name": "Production DB"
+        }
+      },
+      "notes": "UPDATE atomic - previne procesarea duplicata. IDs validate ca intregi inainte de query."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Log final batch stats\n// FIX: verifica existenta _batchStartedAt pentru calea 'no data'\nconst items = $input.all();\nconst firstItem = items[0]?.json;\n\nif (firstItem?._noData) {\n  console.log(JSON.stringify({\n    event: 'BATCH_SKIPPED',\n    reason: 'Nu exista date de procesat',\n    timestamp: new Date().toISOString()\n  }));\n  return [{ json: { success: true, message: 'Niciun item de procesat' } }];\n}\n\nconst startTime = firstItem?._batchStartedAt ? new Date(firstItem._batchStartedAt) : new Date();\nconst endTime = new Date();\nconst duration = (endTime - startTime) / 1000;\n\nconsole.log(JSON.stringify({\n  event: 'BATCH_COMPLETE',\n  itemsProcessed: items.length,\n  durationSeconds: duration,\n  timestamp: endTime.toISOString()\n}));\n\nreturn [{ json: { success: true, message: 'Batch procesat cu succes' } }];"
+      },
+      "id": "code-log-stats-001",
+      "name": "Log Statistici Batch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 400]
+    }
+  ],
+  "connections": {
+    "Trigger Noapte (02:00)": {
+      "main": [[{"node": "Incarca Useri Pending", "type": "main", "index": 0}]]
+    },
+    "Incarca Useri Pending": {
+      "main": [[{"node": "Verifica Date Disponibile", "type": "main", "index": 0}]]
+    },
+    "Verifica Date Disponibile": {
+      "main": [[{"node": "Exista Date?", "type": "main", "index": 0}]]
+    },
+    "Exista Date?": {
+      "main": [
+        [{"node": "Imparte in Batch-uri de 50", "type": "main", "index": 0}],
+        [{"node": "Log Statistici Batch", "type": "main", "index": 0}]
+      ]
+    },
+    "Imparte in Batch-uri de 50": {
+      "main": [[{"node": "Trimite Email Batch", "type": "main", "index": 0}]]
+    },
+    "Trimite Email Batch": {
+      "main": [[{"node": "Asteapta 1s (Rate Limit)", "type": "main", "index": 0}]]
+    },
+    "Asteapta 1s (Rate Limit)": {
+      "main": [[{"node": "Marcheaza ca Procesat (Idempotent)", "type": "main", "index": 0}]]
+    },
+    "Marcheaza ca Procesat (Idempotent)": {
+      "main": [[{"node": "Imparte in Batch-uri de 50", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "error-handler-global-id",
+    "saveManualExecutions": true
+  },
+  "tags": ["template", "batch", "performance", "rate-limiting"],
+  "meta": {
+    "description": "Template pentru procesarea eficienta a volumelor mari de date cu batching, rate limiting si idempotency.",
+    "bestPractices": [
+      "Batch size optim: 50 itemi",
+      "Delay 1s intre batch-uri (rate limiting)",
+      "UPDATE atomic pentru idempotency",
+      "LIMIT pe query-ul initial",
+      "Verificare date disponibile inainte de procesare",
+      "Logging statistici de performanta",
+      "Loop-back pe SplitInBatches pentru procesarea tuturor batch-urilor",
+      "Fara continueOnFail pe email - esecul emailului pastreaza userii ca 'pending'"
+    ]
+  }
+}
