@@ -1,0 +1,487 @@
+{
+  "name": "Kookoo WhatsApp AI Chatbot",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "whatsapp-webhook",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "wa-webhook",
+      "name": "WhatsApp Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 400],
+      "webhookId": "whatsapp-webhook-id"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-hub-mode",
+              "leftValue": "={{ $json.query?.['hub.mode'] }}",
+              "rightValue": "subscribe",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "check-verify-token",
+              "leftValue": "={{ $json.query?.['hub.verify_token'] }}",
+              "rightValue": "={{ $vars.WHATSAPP_VERIFY_TOKEN }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "is-verification",
+      "name": "Is Verification?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [420, 400]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.query?.['hub.challenge'] }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "verify-respond",
+      "name": "Respond Verification",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [640, 280]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ }",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "respond-ok",
+      "name": "Respond OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [640, 520]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract message data from WhatsApp Cloud API payload\nconst body = $input.first().json.body;\n\n// WhatsApp Cloud API sends status updates too - filter only messages\nconst entry = body?.entry?.[0];\nconst changes = entry?.changes?.[0];\nconst value = changes?.value;\n\n// Skip if no messages (status update, read receipt, etc.)\nif (!value?.messages || value.messages.length === 0) {\n  return []; // Stop workflow - no message to process\n}\n\nconst message = value.messages[0];\nconst contact = value.contacts?.[0];\nconst metadata = value.metadata;\n\n// Only process text messages for now\nif (message.type !== 'text') {\n  return [{\n    json: {\n      skip: true,\n      reason: 'non-text message',\n      messageType: message.type,\n      from: message.from,\n      phoneNumberId: metadata?.phone_number_id\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    skip: false,\n    // Message details\n    messageId: message.id,\n    from: message.from,\n    text: message.text?.body || '',\n    timestamp: message.timestamp,\n\n    // Contact info\n    contactName: contact?.profile?.name || 'Unknown',\n    waId: contact?.wa_id || message.from,\n\n    // Business account info\n    phoneNumberId: metadata?.phone_number_id,\n    displayPhoneNumber: metadata?.display_phone_number,\n\n    // Session tracking\n    sessionId: `wa_${message.from}_${new Date().toISOString().split('T')[0]}`\n  }\n}];"
+      },
+      "id": "extract-message",
+      "name": "Extract WhatsApp Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [860, 520]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-skip",
+              "leftValue": "={{ $json.skip }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "false"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "has-text-message",
+      "name": "Has Text Message?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1080, 520]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Check if user sent a special command\nconst text = $json.text.trim().toLowerCase();\nconst from = $json.from;\n\n// Whitelist of allowed phone numbers (add your team's numbers here)\n// Leave empty array to allow everyone\nconst allowedNumbers = []; // e.g. ['40721000000', '40722000000']\n\nlet authorized = true;\nif (allowedNumbers.length > 0) {\n  authorized = allowedNumbers.some(num => from.includes(num));\n}\n\n// Check for special commands\nlet isCommand = false;\nlet commandResponse = '';\n\nif (text === '/help' || text === 'help' || text === 'ajutor') {\n  isCommand = true;\n  commandResponse = '🤖 *Kookoo AI Assistant*\\n\\nPot sa te ajut cu:\\n\\n📦 *Comenzi* - \"Care sunt ultimele comenzi?\"\\n🧾 *Facturi* - \"Status factura X\"\\n📊 *Stoc* - \"Ce stoc avem la produsul Y?\"\\n👥 *Clienti* - \"Info despre clientul Z\"\\n🔧 *Probleme* - \"Nu pot face X in Odoo\"\\n\\nScrie intrebarea direct si iti raspund!';\n}\n\nif (text === '/status') {\n  isCommand = true;\n  commandResponse = '✅ Kookoo AI Assistant este online si functional.\\nModel: Claude Sonnet 4.5\\nConectat la: Odoo 16';\n}\n\nreturn [{\n  json: {\n    ...$json,\n    authorized,\n    isCommand,\n    commandResponse\n  }\n}];"
+      },
+      "id": "check-auth-commands",
+      "name": "Check Auth & Commands",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1300, 520]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-authorized",
+              "leftValue": "={{ $json.authorized }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "is-authorized",
+      "name": "Is Authorized?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1520, 520]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-command",
+              "leftValue": "={{ $json.isCommand }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "is-command",
+      "name": "Is Command?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1740, 420]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v21.0/{{ $('Extract WhatsApp Message').item.json.phoneNumberId }}/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"messaging_product\": \"whatsapp\",\n  \"to\": \"{{ $('Extract WhatsApp Message').item.json.from }}\",\n  \"type\": \"text\",\n  \"text\": {\n    \"body\": {{ JSON.stringify($json.commandResponse) }}\n  }\n}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "send-command-response",
+      "name": "Send Command Response",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1960, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://kookooandco.app.n8n.cloud/webhook/odoo-agent",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-API-Key",
+              "value": "={{ $vars.CHATBOT_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"question\": {{ JSON.stringify($json.text) }},\n  \"user_id\": \"wa_{{ $json.from }}\",\n  \"session_id\": \"{{ $json.sessionId }}\",\n  \"context\": \"User: {{ $json.contactName }} (WhatsApp: +{{ $json.from }}). Raspunde concis, max 1000 caractere, fara formatare markdown complexa (WhatsApp suporta doar *bold* si _italic_).\"\n}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "call-chatbot",
+      "name": "Call AI Chatbot",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1960, 520],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const chatbotResponse = $input.first().json;\nconst messageData = $('Extract WhatsApp Message').first().json;\n\nlet replyText = '';\n\ntry {\n  if (chatbotResponse.success && chatbotResponse.answer) {\n    // Clean up the answer for WhatsApp\n    replyText = chatbotResponse.answer\n      // Convert markdown headers to WhatsApp bold\n      .replace(/^#{1,6}\\s+(.+)$/gm, '*$1*')\n      // Convert markdown bold to WhatsApp bold\n      .replace(/\\*\\*(.+?)\\*\\*/g, '*$1*')\n      // Remove markdown links, keep text\n      .replace(/\\[([^\\]]+)\\]\\([^)]+\\)/g, '$1')\n      // Clean up excessive newlines\n      .replace(/\\n{3,}/g, '\\n\\n')\n      // Trim to WhatsApp message limit\n      .substring(0, 4000);\n  } else {\n    replyText = '⚠️ Nu am putut procesa intrebarea. Incearca din nou sau scrie /help pentru optiuni.';\n  }\n} catch (e) {\n  replyText = '⚠️ Eroare temporara. Te rog incearca din nou in cateva secunde.';\n}\n\nreturn [{\n  json: {\n    replyText,\n    to: messageData.from,\n    phoneNumberId: messageData.phoneNumberId\n  }\n}];"
+      },
+      "id": "format-wa-reply",
+      "name": "Format WhatsApp Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2180, 520]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v21.0/{{ $json.phoneNumberId }}/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"messaging_product\": \"whatsapp\",\n  \"to\": \"{{ $json.to }}\",\n  \"type\": \"text\",\n  \"text\": {\n    \"preview_url\": false,\n    \"body\": {{ JSON.stringify($json.replyText) }}\n  }\n}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "send-wa-reply",
+      "name": "Send WhatsApp Reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2400, 520]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v21.0/{{ $('Extract WhatsApp Message').item.json.phoneNumberId }}/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"messaging_product\": \"whatsapp\",\n  \"to\": \"{{ $('Extract WhatsApp Message').item.json.from }}\",\n  \"type\": \"text\",\n  \"text\": {\n    \"body\": \"⛔ Acces neautorizat. Contacteaza administratorul pentru acces la Kookoo AI Assistant.\"\n  }\n}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "send-unauthorized",
+      "name": "Send Unauthorized",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1740, 700]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v21.0/{{ $('Extract WhatsApp Message').item.json.phoneNumberId }}/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"messaging_product\": \"whatsapp\",\n  \"to\": \"{{ $('Extract WhatsApp Message').item.json.from }}\",\n  \"type\": \"text\",\n  \"text\": {\n    \"body\": \"📎 Momentan pot procesa doar mesaje text. Te rog scrie intrebarea in text.\"\n  }\n}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "send-non-text",
+      "name": "Non-Text Reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1300, 740]
+    }
+  ],
+  "connections": {
+    "WhatsApp Webhook": {
+      "main": [
+        [
+          {
+            "node": "Is Verification?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Verification?": {
+      "main": [
+        [
+          {
+            "node": "Respond Verification",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond OK": {
+      "main": [
+        [
+          {
+            "node": "Extract WhatsApp Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract WhatsApp Message": {
+      "main": [
+        [
+          {
+            "node": "Has Text Message?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Text Message?": {
+      "main": [
+        [
+          {
+            "node": "Check Auth & Commands",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Non-Text Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Auth & Commands": {
+      "main": [
+        [
+          {
+            "node": "Is Authorized?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Authorized?": {
+      "main": [
+        [
+          {
+            "node": "Is Command?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Unauthorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Command?": {
+      "main": [
+        [
+          {
+            "node": "Send Command Response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Call AI Chatbot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call AI Chatbot": {
+      "main": [
+        [
+          {
+            "node": "Format WhatsApp Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format WhatsApp Reply": {
+      "main": [
+        [
+          {
+            "node": "Send WhatsApp Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
