@@ -1,0 +1,191 @@
+{
+  "name": "Supplier Auth - Login",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "supplier-auth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validate webhook secret\nconst webhookSecret = process.env.N8N_WEBHOOK_SECRET;\nconst incomingSecret = $input.first().json.headers['x-webhook-secret'];\n\nif (webhookSecret && incomingSecret !== webhookSecret) {\n  return [{ json: { error: 'Forbidden', status: 403 } }];\n}\n\nconst { username, password } = $input.first().json.body;\n\nif (!username || !password) {\n  return [{ json: { error: 'Missing credentials', status: 400 } }];\n}\n\nreturn [{ json: { username, password, valid: true } }];"
+      },
+      "id": "validate-input",
+      "name": "Validate Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-valid",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "check-valid",
+      "name": "Valid Request?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Load supplier users from environment variable\n// SUPPLIER_USERS should be a JSON array:\n// [{\"username\":\"supplier1\",\"password_hash\":\"$2b$10$...\",\"partner_id\":42,\"display_name\":\"Fritz-Kola RO\"}]\n\nconst suppliersJson = process.env.SUPPLIER_USERS || '[]';\nlet suppliers;\n\ntry {\n  suppliers = JSON.parse(suppliersJson);\n} catch (e) {\n  return [{ json: { error: 'Server configuration error', status: 500 } }];\n}\n\nconst { username, password } = $input.first().json;\n\nconst user = suppliers.find(s => s.username === username);\nif (!user) {\n  return [{ json: { authenticated: false, status: 401 } }];\n}\n\n// Return user data for bcrypt check\nreturn [{ json: { \n  authenticated: null, // will be set after bcrypt\n  user,\n  password,\n  status: 200\n} }];"
+      },
+      "id": "find-user",
+      "name": "Find User",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [850, 250]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Verify password using bcrypt\nconst bcrypt = require('bcryptjs');\n\nconst { user, password } = $input.first().json;\n\nif (!user) {\n  return [{ json: { authenticated: false, status: 401 } }];\n}\n\nconst match = await bcrypt.compare(password, user.password_hash);\n\nif (!match) {\n  return [{ json: { authenticated: false, status: 401 } }];\n}\n\nreturn [{ \n  json: { \n    authenticated: true,\n    partner_id: user.partner_id,\n    display_name: user.display_name,\n    status: 200\n  } \n}];"
+      },
+      "id": "verify-password",
+      "name": "Verify Password (bcrypt)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1050, 250]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-auth",
+              "leftValue": "={{ $json.authenticated }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "check-auth",
+      "name": "Authenticated?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1250, 250]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { partner_id: $json.partner_id, display_name: $json.display_name } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "respond-success",
+      "name": "Respond Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1450, 200]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"message\": \"Credențiale incorecte\" }",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "respond-401",
+      "name": "Respond 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1450, 350]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"message\": \"Cerere invalidă\" }",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "respond-400",
+      "name": "Respond 400",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [850, 400]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [{ "node": "Validate Input", "type": "main", "index": 0 }]
+      ]
+    },
+    "Validate Input": {
+      "main": [
+        [{ "node": "Valid Request?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Valid Request?": {
+      "main": [
+        [{ "node": "Find User", "type": "main", "index": 0 }],
+        [{ "node": "Respond 400", "type": "main", "index": 0 }]
+      ]
+    },
+    "Find User": {
+      "main": [
+        [{ "node": "Verify Password (bcrypt)", "type": "main", "index": 0 }]
+      ]
+    },
+    "Verify Password (bcrypt)": {
+      "main": [
+        [{ "node": "Authenticated?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Authenticated?": {
+      "main": [
+        [{ "node": "Respond Success", "type": "main", "index": 0 }],
+        [{ "node": "Respond 401", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "meta": {
+    "description": "Supplier authentication endpoint. Validates username/password against SUPPLIER_USERS env var using bcrypt. Returns partner_id and display_name on success."
+  },
+  "pinData": {},
+  "versionId": "1",
+  "triggerCount": 0,
+  "tags": ["supplier-dashboard", "auth"]
+}

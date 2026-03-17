@@ -1,0 +1,293 @@
+{
+  "name": "Supplier Dashboard - Stock",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "supplier-stock",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validate webhook secret and extract partner_id\nconst webhookSecret = process.env.N8N_WEBHOOK_SECRET;\nconst incomingSecret = $input.first().json.headers['x-webhook-secret'];\n\nif (webhookSecret && incomingSecret !== webhookSecret) {\n  return [{ json: { valid: false, status: 403 } }];\n}\n\nconst partnerId = parseInt($input.first().json.headers['x-partner-id']);\nif (!partnerId || isNaN(partnerId)) {\n  return [{ json: { valid: false, status: 401 } }];\n}\n\nreturn [{ json: { valid: true, partner_id: partnerId } }];"
+      },
+      "id": "validate-request",
+      "name": "Validate Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-valid",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "check-valid",
+      "name": "Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://kookooandco.app.n8n.cloud/proxy/odoo",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "6947e8d2b682360bd82d74613420fd4620d259b5"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "jsonrpc",
+              "value": "2.0"
+            },
+            {
+              "name": "method",
+              "value": "call"
+            },
+            {
+              "name": "id",
+              "value": "1"
+            },
+            {
+              "name": "params",
+              "value": "={{ { service: 'object', method: 'execute_kw', args: ['your_db', 2, 'admin_password', 'product.supplierinfo', 'search_read', [[['partner_id', '=', $json.partner_id]]], { fields: ['product_tmpl_id'], limit: 0 }] } }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "get-supplier-products",
+      "name": "Get Supplier Products",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [850, 250]
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst result = response.result || [];\n\nconst productTmplIds = [...new Set(result.map(r => \n  Array.isArray(r.product_tmpl_id) ? r.product_tmpl_id[0] : r.product_tmpl_id\n).filter(Boolean))];\n\nreturn [{ json: { \n  partner_id: $node['Validate Request'].json.partner_id,\n  product_tmpl_ids: productTmplIds \n} }];"
+      },
+      "id": "extract-product-ids",
+      "name": "Extract Product IDs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1050, 250]
+    },
+    {
+      "parameters": {
+        "url": "https://kookooandco.app.n8n.cloud/proxy/odoo",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "6947e8d2b682360bd82d74613420fd4620d259b5"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "jsonrpc",
+              "value": "2.0"
+            },
+            {
+              "name": "method",
+              "value": "call"
+            },
+            {
+              "name": "id",
+              "value": "2"
+            },
+            {
+              "name": "params",
+              "value": "={{ { service: 'object', method: 'execute_kw', args: ['your_db', 2, 'admin_password', 'product.product', 'search_read', [[['product_tmpl_id', 'in', $json.product_tmpl_ids]]], { fields: ['id', 'name', 'default_code', 'uom_id'], limit: 0 }] } }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "get-product-variants",
+      "name": "Get Product Variants",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1250, 250]
+    },
+    {
+      "parameters": {
+        "url": "https://kookooandco.app.n8n.cloud/proxy/odoo",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "6947e8d2b682360bd82d74613420fd4620d259b5"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "jsonrpc",
+              "value": "2.0"
+            },
+            {
+              "name": "method",
+              "value": "call"
+            },
+            {
+              "name": "id",
+              "value": "3"
+            },
+            {
+              "name": "params",
+              "value": "={{ { service: 'object', method: 'execute_kw', args: ['your_db', 2, 'admin_password', 'stock.quant', 'read_group', [[['product_id', 'in', $node['Get Product Variants'].json.result.map(p => p.id)], ['location_id.usage', '=', 'internal']]], ['product_id', 'quantity:sum'], ['product_id']] } }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "get-stock-quant",
+      "name": "Get Stock Quantities",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1450, 250]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build final stock response\nconst stockData = $node['Get Stock Quantities'].json.result || [];\nconst products = $node['Get Product Variants'].json.result || [];\n\n// Build product lookup map\nconst productMap = {};\nproducts.forEach(p => {\n  productMap[p.id] = {\n    name: p.name,\n    sku: p.default_code || '',\n    uom: Array.isArray(p.uom_id) ? p.uom_id[1] : (p.uom_id || 'buc')\n  };\n});\n\n// Build stock lookup from read_group results\nconst stockMap = {};\nstockData.forEach(row => {\n  const productId = Array.isArray(row.product_id) ? row.product_id[0] : row.product_id;\n  stockMap[productId] = row.quantity || 0;\n});\n\n// For all supplier products, including those with 0 stock\nconst data = products.map(product => {\n  const qty = stockMap[product.id] || 0;\n  return {\n    product_name: product.name,\n    sku: product.default_code || '',\n    qty_on_hand: Math.max(0, Math.round(qty * 100) / 100), // round to 2 decimals\n    uom: Array.isArray(product.uom_id) ? product.uom_id[1] : (product.uom_id || 'buc')\n  };\n});\n\n// Sort by qty ascending (low stock first)\ndata.sort((a, b) => a.qty_on_hand - b.qty_on_hand);\n\nreturn [{ json: {\n  data,\n  last_updated: new Date().toISOString()\n} }];"
+      },
+      "id": "build-response",
+      "name": "Build Stock Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1650, 250]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "respond-stock",
+      "name": "Respond with Stock",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1850, 250]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"message\": \"Neautorizat\" }",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "respond-401",
+      "name": "Respond 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [850, 400]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [{ "node": "Validate Request", "type": "main", "index": 0 }]
+      ]
+    },
+    "Validate Request": {
+      "main": [
+        [{ "node": "Valid?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Valid?": {
+      "main": [
+        [{ "node": "Get Supplier Products", "type": "main", "index": 0 }],
+        [{ "node": "Respond 401", "type": "main", "index": 0 }]
+      ]
+    },
+    "Get Supplier Products": {
+      "main": [
+        [{ "node": "Extract Product IDs", "type": "main", "index": 0 }]
+      ]
+    },
+    "Extract Product IDs": {
+      "main": [
+        [{ "node": "Get Product Variants", "type": "main", "index": 0 }]
+      ]
+    },
+    "Get Product Variants": {
+      "main": [
+        [{ "node": "Get Stock Quantities", "type": "main", "index": 0 }]
+      ]
+    },
+    "Get Stock Quantities": {
+      "main": [
+        [{ "node": "Build Stock Response", "type": "main", "index": 0 }]
+      ]
+    },
+    "Build Stock Response": {
+      "main": [
+        [{ "node": "Respond with Stock", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "meta": {
+    "description": "Returns current stock quantities for all products of the authenticated supplier. Queries stock.quant filtered by internal locations. Shows all SKUs including those with 0 stock."
+  },
+  "pinData": {},
+  "versionId": "1",
+  "triggerCount": 0,
+  "tags": ["supplier-dashboard", "stock"]
+}

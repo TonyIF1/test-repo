@@ -1,0 +1,343 @@
+{
+  "name": "Supplier Dashboard - Orders",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "supplier-orders",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validate webhook secret and extract parameters\nconst webhookSecret = process.env.N8N_WEBHOOK_SECRET;\nconst incomingSecret = $input.first().json.headers['x-webhook-secret'];\n\nif (webhookSecret && incomingSecret !== webhookSecret) {\n  return [{ json: { valid: false, status: 403 } }];\n}\n\nconst partnerId = parseInt($input.first().json.headers['x-partner-id']);\nif (!partnerId || isNaN(partnerId)) {\n  return [{ json: { valid: false, status: 401 } }];\n}\n\nconst query = $input.first().json.query || {};\nconst page = parseInt(query.page || '1');\nconst limit = Math.min(parseInt(query.limit || '50'), 200); // max 200\nconst offset = (page - 1) * limit;\n\n// Date filters (default: current month)\nconst now = new Date();\nconst defaultFrom = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split('T')[0];\nconst defaultTo = now.toISOString().split('T')[0];\n\nconst fromDate = query.from_date || defaultFrom;\nconst toDate = query.to_date || defaultTo;\n\nreturn [{ json: {\n  valid: true,\n  partner_id: partnerId,\n  page,\n  limit,\n  offset,\n  from_date: fromDate,\n  to_date: toDate + ' 23:59:59'\n} }];"
+      },
+      "id": "validate-and-parse",
+      "name": "Validate & Parse Params",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-valid",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "check-valid",
+      "name": "Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://kookooandco.app.n8n.cloud/proxy/odoo",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "6947e8d2b682360bd82d74613420fd4620d259b5"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "jsonrpc",
+              "value": "2.0"
+            },
+            {
+              "name": "method",
+              "value": "call"
+            },
+            {
+              "name": "id",
+              "value": "1"
+            },
+            {
+              "name": "params",
+              "value": "={{ { service: 'object', method: 'execute_kw', args: ['your_db', 2, 'admin_password', 'product.supplierinfo', 'search_read', [[['partner_id', '=', $json.partner_id]]], { fields: ['product_tmpl_id'], limit: 0 }] } }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "get-supplier-products",
+      "name": "Get Supplier Products",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [850, 250]
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst result = response.result || [];\n\nconst productTmplIds = [...new Set(result.map(r => \n  Array.isArray(r.product_tmpl_id) ? r.product_tmpl_id[0] : r.product_tmpl_id\n).filter(Boolean))];\n\nconst params = $node['Validate & Parse Params'].json;\n\nreturn [{ json: { ...params, product_tmpl_ids: productTmplIds } }];"
+      },
+      "id": "extract-product-ids",
+      "name": "Extract Product IDs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1050, 250]
+    },
+    {
+      "parameters": {
+        "url": "https://kookooandco.app.n8n.cloud/proxy/odoo",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "6947e8d2b682360bd82d74613420fd4620d259b5"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "jsonrpc",
+              "value": "2.0"
+            },
+            {
+              "name": "method",
+              "value": "call"
+            },
+            {
+              "name": "id",
+              "value": "2"
+            },
+            {
+              "name": "params",
+              "value": "={{ { service: 'object', method: 'execute_kw', args: ['your_db', 2, 'admin_password', 'product.product', 'search_read', [[['product_tmpl_id', 'in', $json.product_tmpl_ids]]], { fields: ['id'], limit: 0 }] } }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "get-product-variants",
+      "name": "Get Product Variants",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1250, 250]
+    },
+    {
+      "parameters": {
+        "url": "https://kookooandco.app.n8n.cloud/proxy/odoo",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "6947e8d2b682360bd82d74613420fd4620d259b5"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "jsonrpc",
+              "value": "2.0"
+            },
+            {
+              "name": "method",
+              "value": "call"
+            },
+            {
+              "name": "id",
+              "value": "3"
+            },
+            {
+              "name": "params",
+              "value": "={{ { service: 'object', method: 'execute_kw', args: ['your_db', 2, 'admin_password', 'sale.order.line', 'search_read', [[['product_id', 'in', $node['Get Product Variants'].json.result.map(p => p.id)], ['order_id.state', 'in', ['sale', 'done']], ['order_id.date_order', '>=', $node['Extract Product IDs'].json.from_date], ['order_id.date_order', '<=', $node['Extract Product IDs'].json.to_date]]], { fields: ['order_id', 'product_id', 'product_uom_qty', 'product_uom'], limit: $node['Extract Product IDs'].json.limit, offset: $node['Extract Product IDs'].json.offset, order: 'order_id desc' }] } }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "get-order-lines",
+      "name": "Get Order Lines",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1450, 250]
+    },
+    {
+      "parameters": {
+        "url": "https://kookooandco.app.n8n.cloud/proxy/odoo",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "6947e8d2b682360bd82d74613420fd4620d259b5"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "jsonrpc",
+              "value": "2.0"
+            },
+            {
+              "name": "method",
+              "value": "call"
+            },
+            {
+              "name": "id",
+              "value": "4"
+            },
+            {
+              "name": "params",
+              "value": "={{ { service: 'object', method: 'execute_kw', args: ['your_db', 2, 'admin_password', 'sale.order', 'search_read', [[['id', 'in', [...new Set($node['Get Order Lines'].json.result.map(l => Array.isArray(l.order_id) ? l.order_id[0] : l.order_id))]]]], { fields: ['id', 'name', 'date_order', 'partner_id'], limit: 0 }] } }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "get-orders-details",
+      "name": "Get Orders Details",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1650, 250]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build final orders response\nconst lines = $node['Get Order Lines'].json.result || [];\nconst orders = $node['Get Orders Details'].json.result || [];\nconst params = $node['Extract Product IDs'].json;\n\n// Build lookup maps\nconst orderMap = {};\norders.forEach(o => {\n  orderMap[o.id] = {\n    date_order: o.date_order,\n    customer_name: Array.isArray(o.partner_id) ? o.partner_id[1] : (o.partner_id || 'N/A')\n  };\n});\n\n// Build response rows\nconst data = lines.map(line => {\n  const orderId = Array.isArray(line.order_id) ? line.order_id[0] : line.order_id;\n  const order = orderMap[orderId] || {};\n  const productName = Array.isArray(line.product_id) ? line.product_id[1] : (line.product_id || 'N/A');\n  const uom = Array.isArray(line.product_uom) ? line.product_uom[1] : (line.product_uom || 'buc');\n  \n  return {\n    order_date: (order.date_order || '').split(' ')[0],\n    customer_name: order.customer_name || 'N/A',\n    product_name: productName,\n    qty_sold: line.product_uom_qty || 0,\n    uom: uom\n  };\n});\n\n// Count total (approximate - would need a search_count call for exact total)\nconst total = data.length < params.limit \n  ? params.offset + data.length  // Last page\n  : params.offset + data.length + 1; // More pages likely exist\n\nreturn [{ json: {\n  data,\n  total,\n  page: params.page,\n  limit: params.limit,\n  last_updated: new Date().toISOString()\n} }];"
+      },
+      "id": "build-response",
+      "name": "Build Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1850, 250]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "respond-orders",
+      "name": "Respond with Orders",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [2050, 250]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"message\": \"Neautorizat\" }",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "respond-401",
+      "name": "Respond 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [850, 400]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [{ "node": "Validate & Parse Params", "type": "main", "index": 0 }]
+      ]
+    },
+    "Validate & Parse Params": {
+      "main": [
+        [{ "node": "Valid?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Valid?": {
+      "main": [
+        [{ "node": "Get Supplier Products", "type": "main", "index": 0 }],
+        [{ "node": "Respond 401", "type": "main", "index": 0 }]
+      ]
+    },
+    "Get Supplier Products": {
+      "main": [
+        [{ "node": "Extract Product IDs", "type": "main", "index": 0 }]
+      ]
+    },
+    "Extract Product IDs": {
+      "main": [
+        [{ "node": "Get Product Variants", "type": "main", "index": 0 }]
+      ]
+    },
+    "Get Product Variants": {
+      "main": [
+        [{ "node": "Get Order Lines", "type": "main", "index": 0 }]
+      ]
+    },
+    "Get Order Lines": {
+      "main": [
+        [{ "node": "Get Orders Details", "type": "main", "index": 0 }]
+      ]
+    },
+    "Get Orders Details": {
+      "main": [
+        [{ "node": "Build Response", "type": "main", "index": 0 }]
+      ]
+    },
+    "Build Response": {
+      "main": [
+        [{ "node": "Respond with Orders", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "meta": {
+    "description": "Returns paginated orders for the authenticated supplier with customer name, date, product name, qty, and UOM. Filters strictly by supplier's product portfolio."
+  },
+  "pinData": {},
+  "versionId": "1",
+  "triggerCount": 0,
+  "tags": ["supplier-dashboard", "orders"]
+}
